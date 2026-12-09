@@ -778,3 +778,47 @@ func TestOMMLStackedAnnotationsSubstackModuloAndArrows(t *testing.T) {
 		t.Fatalf("expected OMML double-bar delimiter ‖: %s", normOMML)
 	}
 }
+
+func TestOMMLTextCommandEscapes(t *testing.T) {
+	omml, dom := mustOMML(t, `\mathrm{max\_num\_reqs} \times \mathrm{attn\_dp\_size}`, false)
+	if got := dom.allText(); got != "max_num_reqs×attn_dp_size" {
+		t.Fatalf("issue #190 OMML text = %q, want %q\nomml: %s", got, "max_num_reqs×attn_dp_size", omml)
+	}
+	if strings.Contains(omml, `\`) {
+		t.Fatalf("unexpected literal backslash in OMML: %s", omml)
+	}
+
+	opOMML, opDOM := mustOMML(t, `\operatorname{max\_val}(x)`, false)
+	if got := opDOM.allText(); got != "max_val(x)" {
+		t.Fatalf("operatorname OMML text = %q, want %q\nomml: %s", got, "max_val(x)", opOMML)
+	}
+
+	escOMML, escDOM := mustOMML(t, `\text{50\% \& \$10 \{a\}}`, false)
+	if got := escDOM.allText(); got != "50% & $10 {a}" {
+		t.Fatalf("text escape OMML text = %q, want %q\nomml: %s", got, "50% & $10 {a}", escOMML)
+	}
+	if !strings.Contains(escOMML, "&amp;") {
+		t.Fatalf("expected XML-escaped ampersand in OMML: %s", escOMML)
+	}
+}
+
+func TestOMMLTextArgumentInvalidUTF8(t *testing.T) {
+	for _, cmd := range []struct{ name, letter string }{
+		{"text", "R"},
+		{"mathcal", "ℛ"},
+		{"mathbb", "ℝ"},
+	} {
+		prefix := `\` + cmd.name
+		for _, tc := range []struct{ name, src, want string }{
+			{"braced", prefix + "{R\\_\xff\xfe:\uFFFD}", cmd.letter + "_:\uFFFD"},
+			{"unbraced", prefix + "\xff+" + prefix + "\uFFFD+" + prefix + `\_`, "+\uFFFD+_"},
+		} {
+			t.Run(cmd.name+"/"+tc.name, func(t *testing.T) {
+				_, dom := mustOMML(t, tc.src, false)
+				if got := dom.allText(); got != tc.want {
+					t.Fatalf("%q OMML text = %q, want %q", tc.src, got, tc.want)
+				}
+			})
+		}
+	}
+}

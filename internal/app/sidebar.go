@@ -212,6 +212,20 @@ func (a *App) sidebarRowIconSize() float32 {
 	return 16
 }
 
+// holdSidebarMenu pairs a root menu's lifetime with the floating sidebar,
+// including menus opened by a button or the keyboard.
+func (a *App) holdSidebarMenu() {
+	if !a.folded() {
+		return
+	}
+	a.peekMenus++
+	a.modelChanged()
+	ui.OnCleanup(func() {
+		a.peekMenus--
+		a.modelChanged()
+	})
+}
+
 // sidebar is Arc's sidebar: room for the window's buttons, the favorites,
 // the strip of spaces with the active one's header and folders, and the
 // spaces at the foot. floating draws it over the content, while it is
@@ -289,7 +303,7 @@ func (a *App) sidebar(floating bool) {
 						if drop := a.favDrop; drop != nil && drop.from < 0 {
 							slots++
 						}
-						return gridOf(slots).h
+						return a.gridOf(slots).h
 					}, listAnim)
 					type gridState struct {
 						revision uint64
@@ -1243,19 +1257,18 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 			if a.picksSpace == sp.ID && len(a.picks) > 0 && !a.picks[n.Path] {
 				a.clearPicks("")
 			}
-			var rb ui.Rect
-			for _, pf := range prev {
-				if pf.rel == n.Path {
-					rb = pf.r
-					break
+			rb := row.Bounds()
+			if rb.W <= 0 || rb.H <= 0 {
+				for _, pf := range prev {
+					if pf.rel == n.Path {
+						rb = pf.r
+						break
+					}
 				}
-			}
-			if rb.W <= 0 {
-				rb = row.Bounds()
 			}
 			cardX, cardY, cardW := rb.X+inset, rb.Y, rb.W-inset
 			if cardW <= 0 {
-				cardW = sidebarWidth - 2*rowInset - inset
+				cardW = a.sidebarPaneWidth() - 2*rowInset - inset
 			}
 			gx := min(max(px-cardX, 8), max(8, cardW-8))
 			gy := min(max(py-cardY, 4), rh-4)
@@ -1367,22 +1380,21 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 	}
 
 	if live {
-		rb := row.Bounds()
+		// Use the row's resting box for drops. Sampling a position transition
+		// can leave the hit target halfway between rows until the next resize.
+		rb := row.LayoutBounds()
 		rowIndex := len(a.rows)
 		size := row.Size()
 		ui.Effect(func() {
 			a.watchModel()
 			size.Get()
 			if rowIndex < len(a.rows) && a.rows[rowIndex].rel == n.Path {
-				a.rows[rowIndex].r = row.Bounds()
+				a.rows[rowIndex].r = row.LayoutBounds()
 			}
 		})
 		a.rows = append(a.rows, rowFrame{rel: n.Path, parent: parent, index: index, depth: depth, dir: n.Dir, open: open, r: rb})
 		if settling {
-			tr := row.LayoutBounds()
-			if tr.W <= 0 {
-				tr = rb
-			}
+			tr := rb
 			if tr.W <= 0 {
 				for _, pf := range prev {
 					if pf.slot && pf.parent == parent {
@@ -1404,7 +1416,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 				}
 			}
 			if tr.W <= 0 {
-				tr = ui.Rect{X: rowInset, Y: a.dragSettle.fromY, W: sidebarWidth - 2*rowInset, H: rh}
+				tr = ui.Rect{X: rowInset, Y: a.dragSettle.fromY, W: a.sidebarPaneWidth() - 2*rowInset, H: rh}
 			}
 			a.dragSettle.toRect = ui.Rect{X: tr.X + inset, Y: tr.Y, W: tr.W - inset, H: tr.H}
 			a.dragSettle.hasTarget = true
@@ -1597,6 +1609,7 @@ func (a *App) nodeRowWith(sp *space.Space, n *vault.Node, depth int, parent stri
 		return
 	}
 	a.contextMenu(row, func(m *editor.PopupMenu) {
+		a.holdSidebarMenu()
 		if raw := a.rawGroupFor(sp.ID, n.Path); len(raw) > 1 {
 			a.pickedMenu(m, sp, raw)
 			return
@@ -1840,6 +1853,7 @@ func (a *App) nodeMenu(m *editor.PopupMenu, sp *space.Space, n *vault.Node) {
 // listMenu is the menu of the list's empty space, as Cra's: the space's
 // look first, then what the list can make.
 func (a *App) listMenu(m *editor.PopupMenu, sp *space.Space) {
+	a.holdSidebarMenu()
 	a.spaceEditMenu(m, sp)
 	m.Separator()
 	if sp.IsExternal() {
@@ -2047,6 +2061,7 @@ func (a *App) spaceBarContents() {
 						ui.DynamicOn(over.Get, func(in bool) { a.spaceBarGlyph(barTheme, s.Icon, s.Symbol, s.Name, on, in) })
 					})
 					a.contextMenu(b, func(m *editor.PopupMenu) {
+						a.holdSidebarMenu()
 						a.spaceEditMenu(m, s)
 						m.Separator()
 						if s.IsExternal() {
@@ -2113,12 +2128,17 @@ func (a *App) spaceBarContents() {
 		}
 		addSpace := iconButtonWithTheme(barTheme, "add-space", iconPlus, i18n.T("新建空间"), i18n.T("新建空间"), false).Style(style.NoShrink(true))
 		a.contextMenu(addSpace, func(m *editor.PopupMenu) {
+			a.holdSidebarMenu()
 			menuItem(m, iconPlus, i18n.T("新建空白空间…")).OnClick(func() {
 				a.newSpaceForm()
 			})
 			menuItem(m, iconFolderOpen, i18n.T("打开已有文件夹作为空间…")).OnClick(func() {
 				a.openFolderAsSpace()
 			})
+			if a.canPullCloudSpaces() {
+				m.Separator()
+				menuItem(m, iconCloud, i18n.T("从云端拉取空间…")).OnClick(a.openCloudSyncPull)
+			}
 		})
 		addSpace.OnClick(func() {
 			a.newSpaceForm()

@@ -61,9 +61,8 @@ const (
 )
 
 type markerLayoutKey struct {
-	label    string
-	font     string
-	fontSize float32
+	label string
+	font  textlayout.Font
 }
 
 type databaseResourceState struct {
@@ -1705,21 +1704,33 @@ func View(e *Editor, o Options) ui.Element {
 			}
 			return [4]float32{rightReserve, e.minimap.room, e.viewport, hide}
 		}, func([4]float32) { e.minimapView(pane, o.Theme, rightReserve) })
-		type outlinePresentation struct {
-			geometry           [5]float32
-			rev, marks         uint64
+		type outlinePanel struct {
 			mode               outlineMode
 			floating, right    bool
 			height, top, width float32
-			metrics            outlineMetrics
-			count              int
-			dragging, renaming string
+			paneWidth, reserve float32
 		}
-		ui.DynamicOn(func() outlinePresentation {
+		ui.DynamicOn(func() outlinePanel {
 			layoutUpdate.Get()
 			s := &e.outlineState
-			return outlinePresentation{geometry.Get(), s.version, mount.options.BookmarkGeneration, s.mode, s.floating, s.right, e.viewport, s.buttonTop, s.width, s.metrics, len(e.outline), s.dragging, e.bookmarks.renaming}
-		}, func(outlinePresentation) { e.outlineView(pane, reserve, paneWidth) })
+			return outlinePanel{s.mode, s.floating, s.right, e.viewport, s.buttonTop, s.width, paneWidth, reserve}
+		}, func(panel outlinePanel) {
+			e.outlineView(panel.reserve, panel.paneWidth, func() {
+				// Update the entries inside the mounted scroll view. Replacing the
+				// panel here would replay its fade-in on every heading or bookmark edit.
+				type entries struct {
+					rev, marks         uint64
+					metrics            outlineMetrics
+					count              int
+					dragging, renaming string
+				}
+				ui.DynamicOn(func() entries {
+					layoutUpdate.Get()
+					s := &e.outlineState
+					return entries{s.version, mount.options.BookmarkGeneration, s.metrics, len(e.outline), s.dragging, e.bookmarks.renaming}
+				}, func(entries) { e.outlineRows() })
+			})
+		})
 		type countBadge struct {
 			enabled          bool
 			offset           float32
@@ -2010,7 +2021,7 @@ func (e *Editor) layout(o Options) {
 		e.Engine.InvalidateIndex()
 	}
 	inputs := &e.layoutInputs
-	inputs.refresh(e.Doc, e.Revision(), e.ready)
+	inputs.refresh(e.Engine, e.ready)
 	e.resizePending = false
 	e.resizeScroll = e.Scroll.Y()
 	e.ready, e.width, e.cacheRevision, e.cacheTheme, e.laidPage = true, o.Width, e.Revision(), *o.Theme, pageKey
@@ -2140,7 +2151,7 @@ func (e *Editor) layout(o Options) {
 				fx = e.padding + float32(b.Indent)*20*z - z
 				tri = 16 * z
 			}
-			e.foldButtons = append(e.foldButtons, foldButton{id: b.ID, rect: ui.Rect{X: fx, Y: hy + 12 - tri/2, W: tri, H: tri}, folded: b.Folded, always: b.Kind == "toggle"})
+			e.foldButtons = append(e.foldButtons, foldButton{id: b.ID, rect: ui.Rect{X: fx, Y: hy + 12 - tri/2, W: tri, H: tri}, folded: e.IsFolded(b), always: b.Kind == "toggle"})
 			if fx-hx < 26 {
 				hx = fx - 28
 			}
@@ -2169,6 +2180,7 @@ func (e *Editor) layout(o Options) {
 	for _, item := range e.outline {
 		outlineDigest = fnvMixString(outlineDigest, item.id)
 		outlineDigest = fnvMixString(outlineDigest, item.text)
+		outlineDigest = fnvMixString(outlineDigest, inputs.headingNumbers[item.id])
 		outlineDigest = fnvMixUint64(outlineDigest, uint64(item.level))
 	}
 	if !e.outlineState.hasDigest || e.outlineState.digest != outlineDigest {
@@ -3345,10 +3357,28 @@ func (e *Editor) paintHint(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) {
 	p.RichText(bounds.X+r.x+dx, bounds.Y+r.y+dy+line.Y+(max(line.H, h)-h)/2, 0, span)
 }
 
-// paintMarker draws the marker of a list item before its first line: a
-// dot, its number, or a task's check box.
+func (e *Editor) markerLayout(label string, font textlayout.Font) *textlayout.TextLayout {
+	key := markerLayoutKey{label: label, font: font}
+	if layout := e.markerLayouts[key]; layout != nil {
+		return layout
+	}
+	if e.markerLayouts == nil {
+		e.markerLayouts = make(map[markerLayoutKey]*textlayout.TextLayout, 32)
+	} else if len(e.markerLayouts) >= 256 {
+		clear(e.markerLayouts)
+	}
+	layout := textlayout.ShapeText(label, font.Style(), 0)
+	e.markerLayouts[key] = layout
+	return layout
+}
+
+// paintMarker draws a heading number or list marker before the first line.
 func (e *Editor) paintMarker(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) {
 	kind := r.leaf.Block.Kind
+	if kind == "heading" {
+		e.paintHeadingNumber(p, bounds, r)
+		return
+	}
 	if kind != "bullet" && kind != "numbered" && kind != "task" {
 		return
 	}
@@ -3394,23 +3424,7 @@ func (e *Editor) paintMarker(p *ui.Painter, bounds ui.Rect, r row, t *ui.Theme) 
 		if pt := p.Theme(); pt != nil {
 			font = pt.Font
 		}
-		key := markerLayoutKey{label: label, font: font, fontSize: fontSize}
-		l := e.markerLayouts[key]
-		if l == nil {
-			if e.markerLayouts == nil {
-				e.markerLayouts = make(map[markerLayoutKey]*textlayout.TextLayout, 32)
-			} else if len(e.markerLayouts) >= 256 {
-				clear(e.markerLayouts)
-			}
-			var st s.Attr
-			if font != "" {
-				st = s.Of(s.Font(font), s.FontSize(fontSize), s.FontFeatures("tnum"))
-			} else {
-				st = s.Of(s.FontSize(fontSize), s.FontFeatures("tnum"))
-			}
-			l = textlayout.ShapeText(label, st, 0)
-			e.markerLayouts[key] = l
-		}
+		l := e.markerLayout(label, textlayout.Font{Family: font, Size: fontSize, Features: "tnum"})
 		w, h := l.Size()
 		l.Draw(p, x-6*z-w, cy-h/2, fg)
 	case "task":
@@ -3891,13 +3905,13 @@ func listNumber(n, indent int) string {
 // toggleFold folds or unfolds block id; a caret folded away moves to the
 // end of the block that hides it.
 func (e *Editor) toggleFold(id string) {
-	if b := e.blockByID(id); b != nil && b.Folded {
+	if b := e.blockByID(id); b != nil && e.IsFolded(b) {
 		e.unfoldPending = true
 	}
 	e.Engine.ToggleFold(id)
 	e.sync()
 	leaf := e.Engine.LeafAt(e.Caret)
-	hidden := e.Doc.HiddenBlocks()
+	hidden := e.HiddenBlocks()
 	if hidden[leaf.Owner] == id || hidden[leaf.Block.ID] == id {
 		for _, l := range e.Doc.Leaves() {
 			if l.Block.ID == id {
@@ -3941,7 +3955,7 @@ func (e *Editor) UnfoldAll() {
 	var walk func([]*document.Block)
 	walk = func(blocks []*document.Block) {
 		for _, b := range blocks {
-			if b.Folded {
+			if e.IsFolded(b) {
 				e.unfoldPending = true
 				e.Engine.ToggleFold(b.ID)
 				changed = true

@@ -153,7 +153,7 @@ func (a *App) settingsView() {
 		},
 	}
 
-	a.dialog("settings", func() { a.settingsOpen = false }, func(backdrop, panel ui.Element) {
+	a.dialog("settings", &a.settingsOpen, func() { a.settingsOpen = false }, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, t, a.look)
 
 		panel.Style(style.Width(modalW), style.Height(modalH), style.Radius(modalRadius), style.Background(pal.shellBg), style.Shadow(style.BoxShadow{Y: 24, Blur: 64, Spread: -12, Color: pal.shadow}), style.Overflow(style.Clip)).
@@ -1125,10 +1125,12 @@ func (a *App) settingsAppearance(pal settingsLook) {
 			a.prefs.FontSize, a.prefs.LineHeight, a.prefs.Font, a.prefs.Page, a.prefs.SidebarDensity, a.prefs.PaperPreset = 0, 0, "", "", "", ""
 			a.prefs.PreferPresetPaper = a.hasCustomPaper()
 			a.prefs.OutlineDensity, a.prefs.OutlinePosition, a.prefs.OutlineWidth = "", "", 0
+			a.prefs.SidebarWidth = 0
 			a.prefs.Minimap = false
 			a.styleCfg.mergedValid = false
 			a.pageWidthBeforeFull = ""
 			a.savePrefs()
+			a.jumpDockToSidebar()
 		})
 	})
 }

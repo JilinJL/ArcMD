@@ -105,6 +105,7 @@ func (a *App) newDatabaseNamed(dir, title string) {
 	}
 	sp.SetExpanded(rel, true)
 	a.saveState()
+	a.clearLibraryState()
 	a.clearPicks("")
 	a.refreshTree()
 	a.refreshSearch()
@@ -147,6 +148,7 @@ func (a *App) newWhiteboardNamed(dir, title string) {
 		sp.SetExpanded(dir, true)
 		a.saveState()
 	}
+	a.clearLibraryState()
 	a.clearPicks("")
 	a.refreshTree()
 	a.open(rel)
@@ -372,7 +374,7 @@ func (a *App) newModalView() {
 	dt := documentTheme(a.paperDark)
 	const radius float32 = 22
 
-	a.dialog("new-modal", func() { m.open = false }, func(backdrop, panel ui.Element) {
+	a.dialog("new-modal", &m.open, func() { m.open = false }, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, c.Theme(), a.look)
 		backdrop.Style(s.Align(s.Center)).Style(s.Justify(s.Start)).
 			Style(s.Padding(topPad, 24, 24, 24))

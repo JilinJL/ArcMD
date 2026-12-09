@@ -17,12 +17,9 @@ import (
 )
 
 // narrowWidth is the window width below which the sidebar folds away by
-// itself, as Arc's does. Widening again waits until narrowUnfoldWidth so
+// itself, as Arc's does. Widening again waits until sidebarUnfoldWidth so
 // re-opening the sidebar never makes the document narrower than before.
-const (
-	narrowWidth       = 900
-	narrowUnfoldWidth = narrowWidth + sidebarWidth + 10
-)
+const narrowWidth = 900
 
 // narrowTick notes whether the window is narrow; crossing the threshold
 // forgets the sidebar shown while narrow.
@@ -34,7 +31,7 @@ func (a *App) narrowTick(w float32) {
 		a.narrowReady = true
 	case !a.narrow && w < narrowWidth:
 		narrow = true
-	case a.narrow && w >= narrowUnfoldWidth:
+	case a.narrow && w >= a.sidebarUnfoldWidth(w):
 		narrow = false
 	}
 	if narrow != a.narrow {
@@ -49,7 +46,35 @@ func (a *App) folded() bool {
 }
 
 func (a *App) toggleSidebar() {
+	defer a.modelChanged()
 	a.finishSpaceEdit()
+	a.moreMenuOpen = false
+	a.peek = false
+	a.peekLeave = time.Time{}
+	if a.focus {
+		a.focus = false
+		a.clearLibraryState()
+		a.sidebarHidden = false
+		if a.narrow {
+			a.narrowShown = true
+		}
+		if !a.modalBlocksSidebarKeys() {
+			a.focusActiveDocument(true)
+		}
+		return
+	}
+	if a.library.open {
+		a.clearLibraryState()
+		if a.narrow {
+			a.narrowShown = false
+		} else {
+			a.sidebarHidden = true
+		}
+		if !a.modalBlocksSidebarKeys() {
+			a.focusActiveDocument(false)
+		}
+		return
+	}
 	if a.narrow {
 		if a.folded() {
 			a.sidebarHidden, a.narrowShown = false, true
@@ -59,8 +84,89 @@ func (a *App) toggleSidebar() {
 	} else {
 		a.sidebarHidden = !a.sidebarHidden
 	}
-	a.peek = false
-	a.peekLeave = time.Time{}
+}
+
+// focusActiveDocument returns keyboard focus to whichever document surface is
+// active. When its host is about to remount, defer database focus to the new root.
+func (a *App) focusActiveDocument(remounting bool) {
+	if a.updates.whatsNewOpen && a.updates.whatsNewEd != nil {
+		a.updates.whatsNewEd.Focus()
+		return
+	}
+	d := a.doc
+	if d == nil || d.loadErr != nil {
+		return
+	}
+	switch {
+	case d.isWhiteboard():
+		if d.board != nil {
+			d.board.Focus()
+		}
+	case d.isPDF():
+		if d.pdf != nil {
+			d.pdf.Focus()
+		}
+	case d.isBook():
+		if d.book != nil {
+			d.book.Focus()
+		}
+	case d.isMDZ():
+		d.mdz.focusPage()
+	case d.isDatabase():
+		if d.dbView != nil {
+			if remounting {
+				d.dbView.RequestFocus()
+			} else {
+				d.dbView.Focus()
+			}
+		}
+	case d.source:
+		if d.sourceSplit && d.sourcePreviewEd != nil && d.sourceActiveSide == sourceSidePreview {
+			d.sourcePreviewEd.Focus()
+		} else {
+			d.sourceFocusPending = true
+		}
+	default:
+		if d.ed != nil {
+			d.ed.Focus()
+		}
+	}
+}
+
+// clearPendingDocumentFocus cancels deferred document focus flags so a rapid
+// switch into Library does not let the document steal focus on the next frame.
+func (a *App) clearPendingDocumentFocus() {
+	if a.updates.whatsNewEd != nil {
+		a.updates.whatsNewEd.RequestFocus = false
+	}
+	d := a.doc
+	if d == nil {
+		return
+	}
+	if d.ed != nil {
+		d.ed.RequestFocus = false
+	}
+	if d.sourcePreviewEd != nil {
+		d.sourcePreviewEd.RequestFocus = false
+	}
+	d.sourceFocusPending = false
+	if d.board != nil {
+		d.board.RequestFocus = false
+	}
+	if d.pdf != nil {
+		d.pdf.RequestFocus = false
+	}
+	if d.book != nil {
+		d.book.RequestFocus = false
+	}
+	if d.mdz != nil {
+		if ed := d.mdz.editors[d.mdz.currentPage]; ed != nil {
+			ed.RequestFocus = false
+		}
+	}
+	if d.dbView != nil {
+		d.dbView.ClearPendingFocus()
+	}
 }
 
 // toggleFocus enters or leaves focus mode, as Zen's: the document alone,
@@ -69,26 +175,17 @@ func (a *App) toggleFocus() {
 	defer a.modelChanged()
 	a.finishSpaceEdit()
 	a.moreMenuOpen = false
-	a.focus = !a.focus
-	if a.updates.whatsNewOpen && a.updates.whatsNewEd != nil {
-		a.updates.whatsNewEd.Focus()
-	} else if a.doc != nil {
-		if a.doc.isWhiteboard() {
-			a.doc.board.Focus()
-		} else if a.doc.isPDF() {
-			a.doc.pdf.Focus()
-		} else if a.doc.isBook() {
-			a.doc.book.Focus()
-		} else if a.doc.isMDZ() {
-			a.doc.mdz.requestFocus = true
-		} else if a.doc.isDatabase() {
-			a.doc.dbView.Focus()
-		} else if a.doc.source {
-			a.doc.sourceFocusPending = true
-		} else {
-			a.doc.ed.Focus()
-		}
+	a.peek = false
+	a.peekLeave = time.Time{}
+	a.home.closeOverlays()
+	if !a.focus {
+		a.qa.focusInput = false
+		a.clearLibraryState()
+		a.focus = true
+	} else {
+		a.focus = false
 	}
+	a.focusActiveDocument(true)
 }
 
 // toggleTypewriter keeps the line being written in the middle of the page,
@@ -329,7 +426,7 @@ func (a *App) documentEditor(d *document, width float32, focus bool) {
 	}
 	ui.Watch(func() editorConfig {
 		a.watchModel()
-		return editorConfig{accentFill(a.look), a.optionsRevision, a.bookmarkGen, ui.Current().Theme().Dark, d.ed.ReadOnly, a.dockSliding || a.qa.resizing || a.splitResizing}
+		return editorConfig{accentFill(a.look), a.optionsRevision, a.bookmarkGen, ui.Current().Theme().Dark, d.ed.ReadOnly, a.dockSliding || a.qa.resizing || a.splitResizing || a.sidebarResize.dragging}
 	}, func(next, prev editorConfig) {
 		if next != prev {
 			d.ed.SetOptions(a.editorOptionsFor(width, focus, d))
@@ -417,7 +514,7 @@ func (a *App) editorOptionsFor(width float32, focus bool, d *document) editor.Op
 		CodeMaxHeight:      a.prefs.CodeMaxHeight,
 		ImageMaxHeight:     a.prefs.ImageMaxHeight,
 		EmojiSuggest:       suggestEmoji,
-		Resizing:           a.splitResizing || a.qa.resizing || a.dockSliding,
+		Resizing:           a.splitResizing || a.qa.resizing || a.dockSliding || a.sidebarResize.dragging,
 		Width:              width,
 		Theme:              a.documentTheme(dark),
 		Page:               a.pageStyleFor(d, dark),

@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/wiki"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -89,7 +90,7 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 		result.ImportSource = source
 	}
 
-	text, rawFM, fm, icon, cover, coverY, goal := splitFrontmatter(source)
+	text, rawFM, fm, icon, cover, coverY, goal, headingNumbering := splitFrontmatter(source)
 	bodyOffset := len(source) - len(text)
 	result.Frontmatter = fm
 	result.Icon = icon
@@ -98,6 +99,7 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 		result.CoverY = coverY
 	}
 	result.Goal = goal
+	result.HeadingNumbering = headingNumbering
 
 	parsed := parser.New(arcmdMarkdownExtensions)
 	parsed.Set(text)
@@ -800,9 +802,9 @@ func buildStructuredBlocks(blocks []*document.Block, spans []rawSpan, text strin
 	return outBlocks, chunks
 }
 
-func splitFrontmatter(source string) (body, rawFM, userFM, icon, cover string, coverY float64, goal int) {
+func splitFrontmatter(source string) (body, rawFM, userFM, icon, cover string, coverY float64, goal int, headingNumbering bool) {
 	if !strings.HasPrefix(source, "---\n") && !strings.HasPrefix(source, "---\r\n") {
-		return source, "", "", "", "", 0, 0
+		return source, "", "", "", "", 0, 0, false
 	}
 	lines := strings.SplitAfter(source, "\n")
 	end := len(lines[0])
@@ -818,7 +820,7 @@ func splitFrontmatter(source string) (body, rawFM, userFM, icon, cover string, c
 		fmLines = append(fmLines, strings.TrimRight(line, "\r\n"))
 	}
 	if !closed {
-		return source, "", "", "", "", 0, 0
+		return source, "", "", "", "", 0, 0, false
 	}
 	rawFM = strings.TrimRight(source[:end], "\r\n")
 	body = source[end:]
@@ -866,7 +868,15 @@ func splitFrontmatter(source string) (body, rawFM, userFM, icon, cover string, c
 		coverY = parsedCoverY
 	}
 	userFM = strings.TrimRight(strings.Join(kept, "\n"), "\r\n")
-	return body, rawFM, userFM, icon, cover, coverY, goal
+	if strings.Contains(userFM, document.HeadingNumberingKey) {
+		metadata, _, _, _ := database.SplitFrontmatter("---\n" + userFM + "\n---")
+		if enabled, ok := metadata.Bool(document.HeadingNumberingKey); ok {
+			headingNumbering = enabled
+			metadata.DeleteKeepingComments(document.HeadingNumberingKey)
+			userFM = metadata.Format()
+		}
+	}
+	return body, rawFM, userFM, icon, cover, coverY, goal, headingNumbering
 }
 
 func unquoteYAMLScalar(s string) string {
@@ -915,10 +925,33 @@ func exportFrontmatter(doc *document.Document) string {
 	if strings.TrimSpace(doc.Frontmatter) != "" {
 		lines = append(lines, strings.TrimRight(doc.Frontmatter, "\r\n"))
 	}
-	if len(lines) == 0 {
-		return ""
+	var fm string
+	if len(lines) > 0 {
+		fm = "---\n" + strings.Join(lines, "\n") + "\n---"
 	}
-	return "---\n" + strings.Join(lines, "\n") + "\n---"
+	if doc.HeadingNumbering || strings.Contains(doc.Frontmatter, document.HeadingNumberingKey) {
+		fm = strings.TrimRight(updateNumberingMarkdown(fm, doc.HeadingNumbering), "\r\n")
+	}
+	return fm
+}
+
+// Only the reserved entry is owned by the numbering command. Updating the
+// original mapping keeps unrelated page settings and user metadata verbatim.
+func updateNumberingMarkdown(source string, enabled bool) string {
+	if enabled && (strings.HasPrefix(source, "\n") || strings.HasPrefix(source, "\r\n")) {
+		// Reserve the blank separator consumed by SplitFrontmatter, so removing
+		// this new frontmatter later restores all the body's leading blank lines.
+		source = "\n" + source
+	}
+	return database.ApplyFrontmatter(source, func(fm *database.FrontmatterDoc) {
+		if _, valid := fm.Bool(document.HeadingNumberingKey); !enabled && !valid {
+			return // Preserve an unrecognized value until numbering is enabled.
+		}
+		fm.DeleteKeepingComments(document.HeadingNumberingKey)
+		if enabled {
+			fm.Set(document.HeadingNumberingKey, database.FMValue{Kind: database.FMBool, Bool: true})
+		}
+	})
 }
 
 func parseMarkdownImageAlt(alt string) (string, float32) {
@@ -3120,6 +3153,12 @@ func exportWithSourceChunks(doc *document.Document, orig parsedMarkdown, buckets
 	if doc.Frontmatter == orig.doc.Frontmatter && doc.Icon == orig.doc.Icon &&
 		doc.Cover == orig.doc.Cover && doc.CoverY == orig.doc.CoverY && doc.Goal == orig.doc.Goal {
 		fm = orig.rawFrontmatter
+		if doc.HeadingNumbering != orig.doc.HeadingNumbering {
+			if sameBlockSliceSemantics(doc.Blocks, orig.doc.Blocks) {
+				return ensureTrailingNewline(updateNumberingMarkdown(doc.ImportSource, doc.HeadingNumbering))
+			}
+			fm = strings.TrimRight(updateNumberingMarkdown(fm, doc.HeadingNumbering), "\r\n")
+		}
 	} else {
 		fm = exportFrontmatter(doc)
 	}
@@ -4923,7 +4962,7 @@ func stripTags(s string) string {
 
 func sameDocumentSemantics(a, b *document.Document) bool {
 	if a.Icon != b.Icon || a.Cover != b.Cover || a.CoverY != b.CoverY ||
-		a.Goal != b.Goal || a.Frontmatter != b.Frontmatter {
+		a.Goal != b.Goal || a.HeadingNumbering != b.HeadingNumbering || a.Frontmatter != b.Frontmatter {
 		return false
 	}
 	return sameBlockSliceSemantics(a.Blocks, b.Blocks)

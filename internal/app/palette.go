@@ -293,6 +293,9 @@ func (a *App) actions() []action {
 	}
 	cmd(i18n.T("新建空间…"), "", a.newSpaceForm)
 	cmd(i18n.T("打开文件夹作为空间…"), "", a.openFolderAsSpace)
+	if a.canPullCloudSpaces() {
+		cmd(i18n.T("从云端拉取空间…"), "", a.openCloudSyncPull)
+	}
 	if active != nil {
 		cmd(i18n.T("编辑主题颜色…"), "", func() { a.editSpace(active) })
 		cmd(i18n.T("更改空间图标…"), "", func() { a.editSpaceProperty(active, "icon") })
@@ -314,6 +317,9 @@ func (a *App) actions() []action {
 		}
 	}
 	cmd(i18n.T("切换侧边栏"), a.keyLabel("sidebar"), a.toggleSidebar)
+	if a.prefs != nil && a.prefs.SidebarWidth != 0 {
+		cmd(i18n.T("侧边栏：恢复默认宽度"), "", a.resetSidebarWidth)
+	}
 	cmd(i18n.T("资料库"), a.keyLabel("library"), a.toggleLibrary)
 	cmd(i18n.T("所有空间"), a.keyLabel("overview"), a.toggleOverview)
 	if active != nil && !active.IsExternal() {
@@ -768,6 +774,9 @@ func (a *App) actions() []action {
 		pluginPtr := p
 		pluginName := i18n.T(pluginPtr.Manifest.Name)
 		for _, pc := range pluginPtr.Manifest.Contributes.Commands {
+			if pc.Hidden {
+				continue
+			}
 			switch pc.When {
 			case "document":
 				if a.doc == nil || a.doc.loadErr != nil {
@@ -1081,6 +1090,12 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 	if ed.ReadOnly {
 		return
 	}
+	numbering := !ed.Doc.HeadingNumbering
+	numberingLabel := "开启标题编号"
+	if !numbering {
+		numberingLabel = "关闭标题编号"
+	}
+	cmd(i18n.T(numberingLabel), "", after(func() { ed.SetHeadingNumbering(numbering) }))
 	cmd(i18n.T("查找和替换"), a.keyLabel("replace"), func() { ed.OpenFind(true) })
 	for _, n := range []int{500, 1000, 2000, 3000, 5000} {
 		cmd(fmt.Sprintf(i18n.T("字数目标：%d 字"), n), "", after(func() { ed.SetGoal(n) }))

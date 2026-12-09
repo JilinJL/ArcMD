@@ -27,9 +27,12 @@ import (
 // and footnotes, version 7 hand-drawn text annotations, version 8 toggle
 // blocks and the word goal, version 9 keyboard key marks, version 10 ordered
 // list start numbers, version 11 inline images, image heights, and text block
-// backgrounds. Older documents are read and migrated in memory, and written
-// back as the current version only when edited.
-const CurrentVersion = 11
+// backgrounds, and version 12 per-document heading numbering. Older documents
+// are read and migrated in memory, and written back only when edited.
+const CurrentVersion = 12
+
+// HeadingNumberingKey stores the page's numbering preference in Markdown frontmatter.
+const HeadingNumberingKey = "arcmd-heading-numbering"
 
 // CoverGradients are the covers drawn rather than pictured, as
 // "gradient:name" in Document.Cover.
@@ -174,7 +177,7 @@ type Block struct {
 	Widths      []float32       `json:"widths,omitempty"`
 	// Color is a callout's color, one of CalloutColors (version 2).
 	Color string `json:"color,omitempty"`
-	// Folded hides what a heading or list item holds (version 4).
+	// Folded is the saved fold state. On a toggle it is the authored default.
 	Folded bool `json:"folded,omitempty"`
 	// Background is a table cell's (version 4) or text block's (version 11)
 	// fill, one of TextHighlights; ColSpan and RowSpan merge a cell with the
@@ -202,6 +205,8 @@ type Document struct {
 	// Goal is how many words the writer means the page to reach, 0 for
 	// none (version 8).
 	Goal int `json:"goal,omitempty"`
+	// HeadingNumbering enables generated section numbers in the editor.
+	HeadingNumbering bool `json:"headingNumbering,omitempty"`
 	// Frontmatter holds user YAML frontmatter keys preserved across Markdown
 	// round-trips outside ArcMD's own page metadata.
 	Frontmatter string `json:"frontmatter,omitempty"`
@@ -234,7 +239,7 @@ func NewID() string {
 }
 
 func NewBlock(kind, text string) *Block {
-	return &Block{ID: NewID(), Kind: kind, Runs: []Run{{Text: text}}}
+	return &Block{ID: NewID(), Kind: kind, Folded: kind == "toggle", Runs: []Run{{Text: text}}}
 }
 
 func New() *Document {
@@ -508,6 +513,11 @@ func (d *Document) migrate() error {
 	if d.Version < 11 && v11(d.Blocks) {
 		return errors.New("document: inline images, image heights and block backgrounds require version 11")
 	}
+	// The first implementation of heading numbering wrote numbered v11 files.
+	// Keep those readable along with ordinary v11 documents.
+	if d.Version < 11 && d.HeadingNumbering {
+		return errors.New("document: unsupported heading numbering in this document version")
+	}
 	d.Version = CurrentVersion
 	return nil
 }
@@ -626,6 +636,7 @@ func (dh *docHasher) docHeader(d *Document) {
 	dh.str(d.Cover)
 	dh.float64(d.CoverY)
 	dh.uint64(uint64(d.Goal))
+	dh.bool(d.HeadingNumbering)
 	dh.str(d.Frontmatter)
 	dh.str(d.ImportSource)
 	dh.uint64(uint64(len(d.Blocks)))
@@ -762,6 +773,7 @@ func SameDocument(a, b *Document) bool {
 	}
 	if a.Format != b.Format || a.Version != b.Version || a.Icon != b.Icon ||
 		a.Cover != b.Cover || a.CoverY != b.CoverY || a.Goal != b.Goal ||
+		a.HeadingNumbering != b.HeadingNumbering ||
 		a.Frontmatter != b.Frontmatter || a.ImportSource != b.ImportSource ||
 		len(a.Blocks) != len(b.Blocks) {
 		return false
